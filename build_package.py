@@ -13,7 +13,7 @@ TOOL_ID = "dnf_img_coord_editor"
 TOOL_NAME = "DNF IMG 坐标编辑器"
 CATEGORY = "图像工具"
 DESCRIPTION = "拖动调整 DNF IMG 帧 x/y 坐标，并以原位补丁方式保存新 NPK。"
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 RELEASE_DATE = "2026-06-23"
 EXE_NAME = "DNF_IMG_Coord_Editor"
 PACKAGE_NAME = f"{TOOL_ID}-{VERSION}-win-x64.zip"
@@ -40,7 +40,33 @@ def _remove_tree(path: Path, allowed_parent: Path) -> None:
     shutil.rmtree(path)
 
 
-def _manifest(package_url: str, sha256: str, size: int) -> dict:
+def _version_entry(package_url: str, sha256: str, size: int) -> dict:
+    return {
+        "version": VERSION,
+        "channel": "stable",
+        "releaseDate": RELEASE_DATE,
+        "packageUrl": package_url,
+        "sha256": sha256,
+        "size": size,
+        "changelog": [
+            "保存 NPK 时刷新标准 header checksum，确保坐标修改后的副本仍带有效校验位",
+            "新增 checksum 回归测试，覆盖旧校验位被刷新为当前 header SHA-256 的场景",
+        ],
+        "minToolboxVersion": "0.1.0",
+    }
+
+
+def _manifest(package_url: str, sha256: str, size: int, previous_manifest: dict | None = None) -> dict:
+    previous_versions = []
+    blocked_versions = []
+    if previous_manifest:
+        previous_versions = [
+            version
+            for version in previous_manifest.get("versions", [])
+            if version.get("version") != VERSION
+        ]
+        blocked_versions = list(previous_manifest.get("blockedVersions", []))
+
     return {
         "schemaVersion": 1,
         "id": TOOL_ID,
@@ -52,29 +78,11 @@ def _manifest(package_url: str, sha256: str, size: int) -> dict:
         "needAdmin": False,
         "projectUrl": PROJECT_URL,
         "latest": {"stable": VERSION},
-        "versions": [
-            {
-                "version": VERSION,
-                "channel": "stable",
-                "releaseDate": RELEASE_DATE,
-                "packageUrl": package_url,
-                "sha256": sha256,
-                "size": size,
-                "changelog": [
-                    "新增 IMG 帧坐标可视化编辑器",
-                    "支持原始位置半透明对比、单帧拖动、数字输入、选中帧批量移动和全体移动",
-                    "移动后自动保存为同目录百分号前缀 NPK，并额外保存原始坐标备份 JSON",
-                    "IMG 修改后在列表中高亮标记，便于确认已编辑条目",
-                    "新增边缘锁定开关，开启后坐标不会移动到负数",
-                    "保存时只 patch IMG 帧头 x/y 字段，不重编码像素数据",
-                ],
-                "minToolboxVersion": "0.1.0",
-            }
-        ],
+        "versions": previous_versions + [_version_entry(package_url, sha256, size)],
         "permissions": [],
         "tags": ["IMG", "NPK", "坐标", "帧"],
         "status": "active",
-        "blockedVersions": [],
+        "blockedVersions": blocked_versions,
     }
 
 
@@ -180,8 +188,14 @@ def update_manifests(package_path: Path) -> None:
         "https://github.com/PhysicalWorldDo/DNF-IMG-Coord-Editor/releases/download/"
         f"v{VERSION}/{PACKAGE_NAME}"
     )
-    _write_json(INDEX_ROOT / "tools" / f"{TOOL_ID}.json", _manifest(local_package_url, sha256, size))
-    _write_json(REGISTRY_ROOT / "tools" / f"{TOOL_ID}.json", _manifest(release_package_url, sha256, size))
+    local_manifest_path = INDEX_ROOT / "tools" / f"{TOOL_ID}.json"
+    registry_manifest_path = REGISTRY_ROOT / "tools" / f"{TOOL_ID}.json"
+    local_previous = json.loads(local_manifest_path.read_text(encoding="utf-8")) if local_manifest_path.exists() else None
+    registry_previous = (
+        json.loads(registry_manifest_path.read_text(encoding="utf-8")) if registry_manifest_path.exists() else None
+    )
+    _write_json(local_manifest_path, _manifest(local_package_url, sha256, size, local_previous))
+    _write_json(registry_manifest_path, _manifest(release_package_url, sha256, size, registry_previous))
     _ensure_index_entry(INDEX_ROOT / "index.json")
     _ensure_index_entry(REGISTRY_ROOT / "index.json")
     print(f"PACKAGE {package_path}")

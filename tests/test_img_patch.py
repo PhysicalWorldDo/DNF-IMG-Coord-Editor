@@ -1,3 +1,4 @@
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -30,6 +31,13 @@ def _new_img(version, extra_header, frame_headers, bodies=b"", frame_count=2):
         + frame_headers
         + bodies
     )
+
+
+def _write_npk_header_checksum(buf):
+    count = struct.unpack_from("<i", buf, 16)[0]
+    header_size = 20 + count * 264
+    checksum = hashlib.sha256(bytes(buf[: header_size // 17 * 17])).digest()
+    buf[header_size : header_size + 32] = checksum
 
 
 def test_patch_ver2_frame_xy_without_changing_length_or_link_frames():
@@ -114,6 +122,7 @@ def test_patch_npk_entry_preserves_file_layout_and_other_entries():
     header[index_start + 8 : index_start + 8 + 8] = b"a.img\x00\x00\x00"
     struct.pack_into("<ii", header, index_start + entry_size, offset_b, len(img_b))
     header[index_start + entry_size + 8 : index_start + entry_size + 8 + 8] = b"b.img\x00\x00\x00"
+    _write_npk_header_checksum(header)
     npk = bytes(header) + img_a + img_b
 
     patched = patch_npk_entry_img_xy(npk, 1, {0: (9, 8)})
@@ -122,3 +131,31 @@ def test_patch_npk_entry_preserves_file_layout_and_other_entries():
     assert patched[offset_a : offset_a + len(img_a)] == img_a
     assert parse_frame_xy_slots(patched[offset_b : offset_b + len(img_b)])[0].x == 9
     assert parse_frame_xy_slots(patched[offset_b : offset_b + len(img_b)])[0].y == 8
+
+
+def test_patch_npk_entry_refreshes_header_checksum_when_present():
+    img = _new_img(
+        2,
+        b"",
+        _frame_header(FMT_ARGB_8888, COMPRESS_ZLIB, 2, 2, 4, 1, 2, 10, 10),
+        b"aaaa",
+        frame_count=1,
+    )
+    count = 1
+    header_size = 20 + count * 264
+    checksum_offset = header_size
+    data_start = header_size + 32
+    header = bytearray(data_start)
+    header[:15] = b"NeoplePack_Bill"
+    struct.pack_into("<i", header, 16, count)
+    struct.pack_into("<ii", header, 20, data_start, len(img))
+    header[28 : 28 + 8] = b"a.img\x00\x00\x00"
+    header[checksum_offset : checksum_offset + 32] = b"\x55" * 32
+    npk = bytes(header) + img
+
+    patched = patch_npk_entry_img_xy(npk, 0, {0: (7, 8)})
+
+    expected_checksum = hashlib.sha256(patched[: header_size // 17 * 17]).digest()
+    assert patched[checksum_offset : checksum_offset + 32] == expected_checksum
+    assert parse_frame_xy_slots(patched[data_start : data_start + len(img)])[0].x == 7
+    assert parse_frame_xy_slots(patched[data_start : data_start + len(img)])[0].y == 8

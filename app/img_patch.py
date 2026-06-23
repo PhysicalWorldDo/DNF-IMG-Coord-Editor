@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import struct
 
 FMT_ARGB_1555 = 0x0E
@@ -15,6 +16,10 @@ COMPRESS_DDS_ZLIB = 0x07
 IMG_MAGIC_NEW = b"Neople Img File\x00"
 IMG_MAGIC_OLD = b"Neople Image File\x00"
 NPK_MAGIC = b"NeoplePack_Bill"
+NPK_HEADER_BASE = 20
+NPK_INDEX_ENTRY_SIZE = 264
+NPK_HASH_SIZE = 32
+NPK_HASH_INPUT_GRANULARITY = 17
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,7 @@ def patch_npk_entry_img_xy(npk_bytes: bytes, entry_index: int, updates: dict[int
 
     patched = bytearray(data)
     patched[offset : offset + size] = patched_img
+    _refresh_npk_header_checksum_if_present(patched, entries)
     return bytes(patched)
 
 
@@ -210,20 +216,37 @@ def _skip_palette(data: bytes, pos: int) -> int:
 
 
 def _read_npk_entries(data: bytes) -> list[tuple[int, int]]:
-    if not data.startswith(NPK_MAGIC):
-        raise ValueError("invalid NPK magic")
-    count = _read_i32(data, 16)
-    if count < 0 or count > 200000:
-        raise ValueError("invalid NPK entry count")
-
-    index_start = 20
-    entry_size = 264
-    _checked_advance(data, index_start, count * entry_size)
+    header_size, count = _read_npk_header_size(data)
+    index_start = NPK_HEADER_BASE
+    entry_size = NPK_INDEX_ENTRY_SIZE
     entries = []
     for index in range(count):
         pos = index_start + index * entry_size
         entries.append((_read_i32(data, pos), _read_i32(data, pos + 4)))
     return entries
+
+
+def _read_npk_header_size(data: bytes | bytearray) -> tuple[int, int]:
+    if not bytes(data).startswith(NPK_MAGIC):
+        raise ValueError("invalid NPK magic")
+    count = _read_i32(data, 16)
+    if count < 0 or count > 200000:
+        raise ValueError("invalid NPK entry count")
+    header_size = NPK_HEADER_BASE + count * NPK_INDEX_ENTRY_SIZE
+    _checked_advance(data, 0, header_size)
+    return header_size, count
+
+
+def _refresh_npk_header_checksum_if_present(data: bytearray, entries: list[tuple[int, int]]) -> None:
+    header_size, _count = _read_npk_header_size(data)
+    checksum_offset = header_size
+    checksum_end = checksum_offset + NPK_HASH_SIZE
+    if len(data) < checksum_end:
+        return
+    if entries and min(offset for offset, _size in entries) < checksum_end:
+        return
+    hash_input_size = header_size // NPK_HASH_INPUT_GRANULARITY * NPK_HASH_INPUT_GRANULARITY
+    data[checksum_offset:checksum_end] = hashlib.sha256(bytes(data[:hash_input_size])).digest()
 
 
 def _read_i32(data: bytes, pos: int) -> int:

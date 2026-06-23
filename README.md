@@ -15,6 +15,7 @@
 - 手动保存副本时默认文件名也是 `%原文件名.npk`
 - 已修改的 IMG 会在左侧 IMG 列表中变色
 - 保存为新 NPK，并校验写入坐标
+- 保存时会刷新标准 NPK header checksum
 
 保存逻辑只 patch IMG 帧头中的 `x/y` int32 字段，不重编码像素，不改变 IMG/NPK 文件长度。
 
